@@ -9,9 +9,18 @@ interface Props {
   onCancel: () => void;
   wordPool: { clue: string; syllables: string }[];
   setWordPool: (pool: { clue: string; syllables: string }[]) => void;
+  previousWords?: string[];
+  previousClues?: string[];
 }
 
-export function PuzzleBuilder({ onPuzzleCreated, onCancel, wordPool, setWordPool }: Props) {
+export function PuzzleBuilder({
+  onPuzzleCreated,
+  onCancel,
+  wordPool,
+  setWordPool,
+  previousWords = [],
+  previousClues = [],
+}: Props) {
   const [mode, setMode] = useState<'ai' | 'manual' | 'bulk'>('ai');
   const [theme, setTheme] = useState('');
   const [hiddenMessage, setHiddenMessage] = useState('');
@@ -42,7 +51,14 @@ export function PuzzleBuilder({ onPuzzleCreated, onCancel, wordPool, setWordPool
     setError('');
 
     try {
-      const data = await generatePuzzle(theme, hiddenMessage, instructions, settings.difficulty);
+      const data = await generatePuzzle(
+        theme,
+        hiddenMessage,
+        instructions,
+        settings.difficulty,
+        previousWords,
+        previousClues
+      );
       onPuzzleCreated(data);
     } catch (err: any) {
       console.error(err);

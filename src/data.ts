@@ -7,6 +7,7 @@ export type SyllableDef = {
 export type ClueDef = {
   id: number;
   text: string;
+  answer?: string;
   syllables: SyllableDef[];
 };
 

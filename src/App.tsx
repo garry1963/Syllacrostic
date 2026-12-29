@@ -15,6 +15,7 @@ import { PuzzleEditorModal } from './components/PuzzleEditorModal';
 import { QuestsModal } from './components/QuestsModal';
 import { useLocalStorage } from './hooks/useLocalStorage';
 import { generatePuzzle, checkApiConnection } from './lib/puzzleGenerator';
+import { buildUsageHistory, generatePuzzleFromPool } from './lib/poolGenerator';
 import { Quest, QuestAction, DAILY_QUEST_TEMPLATES, WEEKLY_QUEST_TEMPLATES, getCurrentMonday, getRandomQuests } from './lib/quests';
 
 function shuffle<T>(array: T[]): T[] {
@@ -153,8 +154,7 @@ export default function App() {
   const [isGeneratingDaily, setIsGeneratingDaily] = useState(false);
   const [isGeneratingRandom, setIsGeneratingRandom] = useState(false);
   const [apiState, setApiState] = useState<'checking' | 'connected' | 'error' | 'missing_key'>('checking');
-  const [isPreloadingRandom, setIsPreloadingRandom] = useState(false);
-  const [preloadedRandom, setPreloadedRandom] = useState<PuzzleDef | null>(null);
+  const [apiErrorNotice, setApiErrorNotice] = useState<string | null>(null);
   const [randomDifficulty, setRandomDifficulty] = useState(settings.difficulty);
   const [poolDifficulty, setPoolDifficulty] = useState(settings.difficulty);
 
@@ -607,199 +607,18 @@ export default function App() {
     });
   }, [setPuzzleDb]);
 
-  const getRecentWords = useCallback(() => {
-    const recentPuzzles = puzzleDb.slice(0, 20);
-    return [...new Set(recentPuzzles.flatMap(p => p.clues.map(c => c.answer)))];
-  }, [puzzleDb]);
+  const usageHistory = useMemo(() => buildUsageHistory(puzzleDb), [puzzleDb]);
 
-  const generateFromPool = useCallback((themePrefix: string, difficulty?: string, previousWords: string[] = []): PuzzleDef => {
-    const targetDifficulty = difficulty || settings.difficulty;
-    
-    let targetClues = 6;
-    let minHiddenLen = 4;
-    let maxHiddenLen = 6;
-    
-    if (targetDifficulty === 'Easy') {
-      targetClues = 4;
-      minHiddenLen = 4;
-      maxHiddenLen = 4;
-    } else if (targetDifficulty === 'Hard') {
-      targetClues = 9;
-      minHiddenLen = 6;
-      maxHiddenLen = 9;
-    } else {
-      targetClues = 6;
-      minHiddenLen = 5;
-      maxHiddenLen = 6;
-    }
-    
-    let selected: {clue: string, syllables: string}[] = [];
-    let finalHiddenMessage = "";
-    
-    // Try to create a puzzle with a hidden message
-    const validHiddenWords = wordPool.filter(p => {
-      const ans = p.syllables.replace(/[^a-zA-Z]/g, '');
-      return ans.length >= minHiddenLen && ans.length <= maxHiddenLen;
-    });
-    
-    let success = false;
-    
-    if (validHiddenWords.length > 0) {
-      for (let attempt = 0; attempt < 30; attempt++) {
-        const hiddenItem = validHiddenWords[Math.floor(Math.random() * validHiddenWords.length)];
-        const candidateMessage = hiddenItem.syllables.replace(/[^a-zA-Z]/g, '').toUpperCase();
-        const messageChars = candidateMessage.split('');
-        
-        let tempSelected: {clue: string, syllables: string}[] = [];
-        let charIndex = 0;
-        let availablePool: {clue: string, syllables: string}[] = shuffle(wordPool.filter(p => p.clue !== hiddenItem.clue));
-        
-        // Push items in previousWords to the back
-        const lowerPrev = previousWords.filter(Boolean).map(w => w.toLowerCase());
-        availablePool.sort((a, b) => {
-            const aUsed = lowerPrev.includes(a.syllables.replace(/[^a-zA-Z]/g, '').toLowerCase());
-            const bUsed = lowerPrev.includes(b.syllables.replace(/[^a-zA-Z]/g, '').toLowerCase());
-            if (aUsed && !bUsed) return 1;
-            if (!aUsed && bUsed) return -1;
-            return 0;
-        });
-        
-        while (tempSelected.length < targetClues && charIndex < messageChars.length && availablePool.length > 0) {
-          let bestWordIdx = -1;
-          let maxMatches = 0;
-          
-          for (let i = 0; i < availablePool.length; i++) {
-            const item = availablePool[i];
-            const syllables = item.syllables.split('-').map(s => s.trim().toUpperCase());
-            let tempCharIdx = charIndex;
-            let matches = 0;
-            for (const syl of syllables) {
-              if (tempCharIdx < messageChars.length && syl.startsWith(messageChars[tempCharIdx])) {
-                matches++;
-                tempCharIdx++;
-              }
-            }
-            if (matches > maxMatches) {
-              maxMatches = matches;
-              bestWordIdx = i;
-            }
-          }
-          
-          if (bestWordIdx !== -1) {
-            tempSelected.push(availablePool[bestWordIdx]);
-            charIndex += maxMatches;
-            availablePool.splice(bestWordIdx, 1);
-          } else {
-            break;
-          }
-        }
-        
-        if (charIndex === messageChars.length) {
-          while (tempSelected.length < targetClues && availablePool.length > 0) {
-            tempSelected.push(availablePool.pop()!);
-          }
-          if (tempSelected.length === targetClues) {
-            selected = tempSelected;
-            finalHiddenMessage = candidateMessage;
-            success = true;
-            break;
-          }
-        }
-      }
-    }
-    
-    if (!success) {
-      // Fallback to random without hidden message
-      const count = Math.min(wordPool.length, targetClues);
-      const shuffled = shuffle([...wordPool]);
-      selected = shuffled.slice(0, count);
-      finalHiddenMessage = "";
-    }
-    
-    const puzzleId = `pool-${Date.now()}`;
-    const formattedClues = selected.map((item, index) => {
-      const syllableParts = item.syllables.split('-').map(s => s.trim().toUpperCase());
-      const answer = syllableParts.join('');
-      return {
-        id: index + 1,
-        text: item.clue.trim(),
-        answer,
-        syllables: syllableParts.map((text, sIndex) => ({
-          id: `${puzzleId}-c${index + 1}-s${sIndex + 1}`,
-          text,
-          messageIndex: undefined as number | undefined
-        }))
-      };
-    });
-
-    if (finalHiddenMessage) {
-      let charIndex = 0;
-      const messageChars = finalHiddenMessage.split('');
-      for (const clue of formattedClues) {
-        for (const syllable of clue.syllables) {
-          if (charIndex < messageChars.length && syllable.text.startsWith(messageChars[charIndex])) {
-            syllable.messageIndex = charIndex + 1;
-            charIndex++;
-          }
-        }
-      }
-    }
-
-    return {
-      id: puzzleId,
-      theme: `${themePrefix} (${targetDifficulty})`,
-      hiddenMessage: finalHiddenMessage,
-      clues: formattedClues
-    };
-  }, [wordPool, settings.difficulty]);
-
-  // Preload Daily Challenge
-  useEffect(() => {
-    if (apiState === 'checking') return;
-    const today = new Date().toDateString();
-    const dailyTheme = `Daily Challenge: ${today} (${settings.difficulty})`;
-    const existingDaily = puzzleDb.find(p => p.theme === dailyTheme);
-    
-    if (!existingDaily) {
-      if (apiState === 'connected') {
-        const recent = getRecentWords();
-        generatePuzzle(dailyTheme, "", "Make it about UK and USA trivia.", settings.difficulty, recent)
-          .then(puzzle => {
-            // Ensure the theme matches exactly
-            puzzle.theme = dailyTheme;
-            saveToDb(puzzle);
-          })
-          .catch(err => {
-            console.error("Background daily generation failed:", err);
-            if (wordPool.length >= 9) {
-              saveToDb(generateFromPool(`Daily Challenge: ${today}`, settings.difficulty, recent));
-            }
-          });
-      } else if (apiState === 'error' || apiState === 'missing_key') {
-        if (wordPool.length >= 9) {
-          saveToDb(generateFromPool(`Daily Challenge: ${today}`, settings.difficulty, getRecentWords()));
-        }
-      }
-    }
-  }, [apiState, puzzleDb, settings.difficulty, saveToDb, wordPool, generateFromPool, getRecentWords]);
-
-  // Preload Random Puzzle
-  useEffect(() => {
-    if (apiState !== 'connected' || preloadedRandom || isPreloadingRandom) return;
-    
-    setIsPreloadingRandom(true);
-    generatePuzzle("Random Trivia", "", "Make it a mix of different fun topics.", randomDifficulty, getRecentWords())
-      .then(puzzle => setPreloadedRandom(puzzle))
-      .catch(err => console.error("Background random generation failed:", err))
-      .finally(() => setIsPreloadingRandom(false));
-  }, [apiState, preloadedRandom, isPreloadingRandom, randomDifficulty, getRecentWords]);
-
-  // Clear preloaded random if difficulty changes
-  useEffect(() => {
-    setPreloadedRandom(null);
-  }, [randomDifficulty]);
+  const generateFromPool = useCallback(
+    (themePrefix: string, difficulty?: string): PuzzleDef => {
+      const targetDifficulty = difficulty || settings.difficulty;
+      return generatePuzzleFromPool(wordPool, puzzleDb, themePrefix, targetDifficulty);
+    },
+    [wordPool, puzzleDb, settings.difficulty]
+  );
 
   const loadDailyChallenge = async () => {
+    setApiErrorNotice(null);
     const today = new Date().toDateString();
     const dailyTheme = `Daily Challenge: ${today} (${settings.difficulty})`;
     
@@ -813,26 +632,35 @@ export default function App() {
 
     setIsGeneratingDaily(true);
     try {
-      if (apiState !== 'connected') {
-        throw new Error("API not connected");
+      if (apiState === 'missing_key') {
+        throw new Error("GEMINI_API_KEY is not configured. Please check your API key in Settings > Secrets.");
       }
-      const recent = getRecentWords();
-      const puzzle = await generatePuzzle(dailyTheme, "", "Make it about UK and USA trivia.", settings.difficulty, recent);
+      const puzzle = await generatePuzzle(
+        dailyTheme,
+        "",
+        "Make it about UK and USA trivia.",
+        settings.difficulty,
+        usageHistory.recentWords,
+        usageHistory.recentClues
+      );
       puzzle.theme = dailyTheme; // Ensure theme matches
       saveToDb(puzzle);
       setActivePuzzle(puzzle);
       setIsDaily(true);
       setMode('play');
+      setApiState('connected');
     } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to load daily challenge. Please try again.";
       console.error("Failed to load daily challenge", err);
       if (wordPool.length >= 9) {
-        const puzzle = generateFromPool(`Daily Challenge: ${today}`, settings.difficulty, getRecentWords());
+        const puzzle = generateFromPool(`Daily Challenge: ${today}`, settings.difficulty);
         saveToDb(puzzle);
         setActivePuzzle(puzzle);
         setIsDaily(true);
         setMode('play');
+        setApiErrorNotice(`${message} Loaded today's challenge from your offline word pool instead.`);
       } else {
-        alert("Failed to load daily challenge. Please try again.");
+        setApiErrorNotice(message);
       }
     } finally {
       setIsGeneratingDaily(false);
@@ -840,25 +668,26 @@ export default function App() {
   };
 
   const loadRandomPuzzle = async () => {
-    if (preloadedRandom && preloadedRandom.theme.includes(randomDifficulty)) {
-      saveToDb(preloadedRandom);
-      setActivePuzzle(preloadedRandom);
-      setIsDaily(false);
-      setMode('play');
-      setPreloadedRandom(null); // Trigger next preload
-      return;
-    }
-
+    setApiErrorNotice(null);
     setIsGeneratingRandom(true);
     try {
-      const puzzle = await generatePuzzle("Random Trivia", "", "Make it a mix of different fun topics.", randomDifficulty, getRecentWords());
+      const puzzle = await generatePuzzle(
+        "Random Trivia",
+        "",
+        "Make it a mix of different fun topics.",
+        randomDifficulty,
+        usageHistory.recentWords,
+        usageHistory.recentClues
+      );
       saveToDb(puzzle);
       setActivePuzzle(puzzle);
       setIsDaily(false);
       setMode('play');
+      setApiState('connected');
     } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to generate random puzzle. Please try again.";
       console.error("Failed to generate random puzzle", err);
-      alert("Failed to generate random puzzle. Please try again.");
+      setApiErrorNotice(message);
     } finally {
       setIsGeneratingRandom(false);
     }
@@ -881,7 +710,7 @@ export default function App() {
       return;
     }
     
-    const puzzle = generateFromPool("Offline Pool", poolDifficulty, getRecentWords());
+    const puzzle = generateFromPool("Offline Pool", poolDifficulty);
     saveToDb(puzzle);
     setActivePuzzle(puzzle);
     setIsDaily(false);
@@ -989,6 +818,8 @@ export default function App() {
           <PuzzleBuilder 
             wordPool={wordPool}
             setWordPool={setWordPool}
+            previousWords={usageHistory.recentWords}
+            previousClues={usageHistory.recentClues}
             onPuzzleCreated={(newPuzzle) => {
               saveToDb(newPuzzle);
               setActivePuzzle(newPuzzle);
@@ -999,6 +830,17 @@ export default function App() {
           />
         ) : (
           <>
+            {apiErrorNotice && (
+              <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start justify-between gap-3 text-amber-800 text-sm">
+                <p>{apiErrorNotice}</p>
+                <button
+                  onClick={() => setApiErrorNotice(null)}
+                  className="text-amber-600 hover:text-amber-900 font-semibold text-xs shrink-0 px-1.5 py-0.5 rounded hover:bg-amber-100 transition-colors"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
             <div className="flex flex-wrap gap-2 mb-6 justify-center sm:justify-start">
               <div className="flex items-stretch shadow-sm rounded-lg hover:shadow-md transition-all">
                 <button 
@@ -1268,6 +1110,7 @@ export default function App() {
       {showLibrary && (
         <PuzzleLibraryModal
           puzzles={puzzleDb}
+          completedIds={completedPuzzles}
           onSelect={(p) => {
             setActivePuzzle(p);
             setIsDaily(false);
@@ -1283,6 +1126,24 @@ export default function App() {
             if (activePuzzle.id === id && puzzleDb.length > 1) {
               const nextPuzzle = puzzleDb.find(p => p.id !== id);
               if (nextPuzzle) setActivePuzzle(nextPuzzle);
+            }
+          }}
+          onResetCompleted={() => {
+            const libraryIds = new Set(puzzleDb.map(p => p.id));
+            const wasActiveCompleted =
+              libraryIds.has(activePuzzle.id) && completedPuzzles.includes(activePuzzle.id);
+            setCompletedPuzzles(prev => prev.filter(id => !libraryIds.has(id)));
+            if (wasActiveCompleted) {
+              const initialLocations: Record<string, string> = {};
+              allSyllables.forEach(s => {
+                initialLocations[s.id] = 'bank';
+              });
+              setLocations(initialLocations);
+              setHintsUsed(0);
+              setIsWon(false);
+              setTimeElapsed(0);
+              setIsMessageGuessed(false);
+              setIsTimerRunning(mode === 'play');
             }
           }}
           onClose={() => setShowLibrary(false)}
