@@ -154,6 +154,7 @@ export default function App() {
   const [isGeneratingDaily, setIsGeneratingDaily] = useState(false);
   const [isGeneratingRandom, setIsGeneratingRandom] = useState(false);
   const [apiState, setApiState] = useState<'checking' | 'connected' | 'error' | 'missing_key'>('checking');
+  const [apiStatusError, setApiStatusError] = useState<string | null>(null);
   const [apiErrorNotice, setApiErrorNotice] = useState<string | null>(null);
   const [randomDifficulty, setRandomDifficulty] = useState(settings.difficulty);
   const [poolDifficulty, setPoolDifficulty] = useState(settings.difficulty);
@@ -165,10 +166,26 @@ export default function App() {
     document.documentElement.className = settings.theme;
   }, [settings.theme]);
 
+  const verifyApiConnection = useCallback(async () => {
+    setApiState('checking');
+    const result = await checkApiConnection();
+    setApiState(result.status);
+    setApiStatusError(result.error || null);
+    return result;
+  }, []);
+
   // Check API Connection
   useEffect(() => {
+    let active = true;
     setApiState('checking');
-    checkApiConnection().then(setApiState);
+    checkApiConnection().then((result) => {
+      if (!active) return;
+      setApiState(result.status);
+      setApiStatusError(result.error || null);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Timer logic
@@ -739,10 +756,23 @@ export default function App() {
     }
 
     return (
-      <div className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-bold shadow-sm ${colorClass}`}>
+      <button
+        type="button"
+        onClick={async () => {
+          if (apiState === 'checking') return;
+          const result = await verifyApiConnection();
+          if (result.status !== 'connected' && result.error) {
+            setApiErrorNotice(result.error);
+          } else if (result.status === 'connected') {
+            setApiErrorNotice(null);
+          }
+        }}
+        title={apiStatusError ? `${apiStatusError} (Click to recheck)` : 'Click to recheck API status'}
+        className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-bold shadow-sm transition-opacity hover:opacity-85 ${colorClass}`}
+      >
         {icon}
         <span className="hidden sm:inline">{text}</span>
-      </div>
+      </button>
     );
   };
 

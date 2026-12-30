@@ -2,21 +2,66 @@ import { PuzzleDef } from '../data';
 
 export type ApiConnectionStatus = 'connected' | 'error' | 'missing_key';
 
-export async function checkApiConnection(): Promise<ApiConnectionStatus> {
-  try {
-    const response = await fetch('/api/gemini/health');
-    if (!response.ok) {
-      return 'error';
+export interface ApiConnectionResult {
+  status: ApiConnectionStatus;
+  error?: string;
+}
+
+export async function checkApiConnection(maxAttempts = 3): Promise<ApiConnectionResult> {
+  let lastError = 'Unable to reach the puzzle server.';
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const response = await fetch('/api/gemini/health', { cache: 'no-store' });
+      const contentType = response.headers.get('content-type') || '';
+
+      if (!response.ok) {
+        lastError = `Server returned HTTP ${response.status}.`;
+        const isTransient = response.status === 502 || response.status === 503 || response.status === 504 || response.status === 500;
+        if (isTransient && attempt < maxAttempts - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+          continue;
+        }
+        return { status: 'error', error: lastError };
+      }
+
+      if (!contentType.includes('application/json')) {
+        return {
+          status: 'error',
+          error: 'API endpoint returned an unexpected response instead of JSON.',
+        };
+      }
+
+      const data = await response.json();
+      if (data?.status === 'connected') {
+        return { status: 'connected' };
+      }
+      if (data?.status === 'missing_key') {
+        return {
+          status: 'missing_key',
+          error: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+        };
+      }
+      if (data?.status === 'error') {
+        return {
+          status: 'error',
+          error: typeof data.error === 'string' && data.error.trim() ? data.error : 'API connection error.',
+        };
+      }
+
+      return { status: 'error', error: 'Unexpected API health status.' };
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : 'Network error contacting puzzle server.';
+      if (attempt < maxAttempts - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+        continue;
+      }
+      console.error("API Connection Error:", error);
+      return { status: 'error', error: lastError };
     }
-    const data = await response.json();
-    if (data?.status === 'connected' || data?.status === 'missing_key' || data?.status === 'error') {
-      return data.status;
-    }
-    return 'error';
-  } catch (error) {
-    console.error("API Connection Error:", error);
-    return 'error';
   }
+
+  return { status: 'error', error: lastError };
 }
 
 export async function generatePuzzle(

@@ -382,14 +382,20 @@ async function startServer() {
   });
 
   app.get("/api/gemini/health", (req, res) => {
-    const ai = getGeminiClient();
-    if (!ai) {
-      return res.json({ status: "missing_key" });
+    res.set("Cache-Control", "no-store");
+    try {
+      const ai = getGeminiClient();
+      if (!ai) {
+        return res.json({ status: "missing_key" });
+      }
+      if (getAvailableModels().length === 0) {
+        return res.json({ status: "error", error: getSoonestCooldownMessage() });
+      }
+      return res.json({ status: "connected" });
+    } catch (error) {
+      console.error("Gemini health check error:", error);
+      return res.json({ status: "error", error: "Failed to check Gemini API status." });
     }
-    if (getAvailableModels().length === 0) {
-      return res.json({ status: "error", error: getSoonestCooldownMessage() });
-    }
-    return res.json({ status: "connected" });
   });
 
   app.post("/api/gemini/puzzle", async (req, res) => {
@@ -638,6 +644,9 @@ async function startServer() {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
     app.get("*", (req, res) => {
+      if (req.path.startsWith("/api/")) {
+        return res.status(404).json({ error: "API route not found." });
+      }
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
